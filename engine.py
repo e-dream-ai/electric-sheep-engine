@@ -15,17 +15,23 @@ commands:
   wanderlust     mirror the playlist into one without loops
   singularities  mirror the sheep that touch a singularity into a playlist
   report         rank keyframes by in/out balance and suggest new edges
+  delete         remove sheep (or, with --loop, every sheep touching a loop)
+                 from the sheepserver, its hidef folder, the backend, and
+                 the local mirror
 
 environment (.env): BACKEND_URL, API_KEY, PLAYLIST_UUID, FLOCK_BEGIN_INDEX,
-LOOPLESS_PLAYLIST_UUID, SINGULARITIES_PLAYLIST_UUID
+LOOPLESS_PLAYLIST_UUID, SINGULARITIES_PLAYLIST_UUID, SHEEPSERVER_LOGIN
+(user:password)
 
 examples:
   python engine.py sync --wanderlust --singularities
   python engine.py keyframe --flock-begin 0 --dry-run
   python engine.py report --edges 5 --weight
+  python engine.py delete --loop 43952 --dry-run
 """
 import argparse
 import os
+import shlex
 import subprocess
 import sys
 import threading
@@ -45,6 +51,7 @@ from typing import (
     TypeVar,
 )
 
+import requests
 from dotenv import load_dotenv
 from edream_sdk.client import create_edream_client
 from edream_sdk.client.edream_client import EDreamClient
@@ -61,10 +68,12 @@ PLAYLIST_UUID = os.getenv("PLAYLIST_UUID")
 LOOPLESS_PLAYLIST_UUID = os.getenv("LOOPLESS_PLAYLIST_UUID")
 SINGULARITIES_PLAYLIST_UUID = os.getenv("SINGULARITIES_PLAYLIST_UUID")
 FLOCK_BEGIN_INDEX = int(os.getenv("FLOCK_BEGIN_INDEX", "0"))
+SHEEPSERVER_LOGIN = os.getenv("SHEEPSERVER_LOGIN")  # user:password
 
 REMOTE = "sheep@v3d0.sheepserver.net:/sheep/hidef/"
 REMOTE_PATTERN = "00248*.avi"
-SET_URL = "http://v3d0.sheepserver.net/cgi/set"
+CGI_URL = "http://v3d0.sheepserver.net/cgi"
+SET_URL = f"{CGI_URL}/set"
 
 RETRIES = 3
 DRY_RUN_UUID = "<dry-run>"
@@ -289,23 +298,14 @@ def download(args: argparse.Namespace) -> int:
     """Rsync the sheep we don't already have from the sheepserver."""
     stats = Stats()
     os.makedirs(args.directory, exist_ok=True)
-    say("listing remote files")
     try:
-        listing = subprocess.run(
-            ["rsync", "--list-only", REMOTE + REMOTE_PATTERN],
-            capture_output=True, text=True, check=True,
-        )
+        listing = list_remote()
     except subprocess.CalledProcessError as error:
         stats.fail(f"rsync listing failed: {error.stderr.strip() or error}")
         return stats.finish("download")
 
     wanted = []
-    for line in listing.stdout.splitlines():
-        parts = line.split()
-        if len(parts) < 5:
-            continue
-        remote_size = int(parts[1].replace(",", ""))
-        filename = parts[-1]
+    for filename, remote_size in listing:
         sheep = Sheep.parse(os.path.splitext(filename)[0])
         if sheep and sheep.number < args.flock_begin:
             continue
@@ -332,6 +332,21 @@ def download(args: argparse.Namespace) -> int:
         except subprocess.CalledProcessError as error:
             stats.fail(f"rsync download failed: {error}")
     return stats.finish("download")
+
+
+def list_remote() -> List[Tuple[str, int]]:
+    """(filename, size) of every sheep in the sheepserver's hidef folder."""
+    say("listing remote files")
+    listing = subprocess.run(
+        ["rsync", "--list-only", REMOTE + REMOTE_PATTERN],
+        capture_output=True, text=True, check=True,
+    )
+    files = []
+    for line in listing.stdout.splitlines():
+        parts = line.split()
+        if len(parts) >= 5:
+            files.append((parts[-1], int(parts[1].replace(",", ""))))
+    return files
 
 
 def upload(args: argparse.Namespace) -> int:
@@ -736,6 +751,151 @@ def report(args: argparse.Namespace) -> int:
 
 
 # ---------------------------------------------------------------------------
+# Delete
+
+def delete(args: argparse.Namespace) -> int:
+    """Remove sheep everywhere they live, sheepserver first.
+
+    The order matters: sync re-downloads any remote file missing from the
+    mirror and re-uploads any mirrored file missing from the playlist, so
+    the remote copy has to go before the downstream ones.
+    """
+    stats = Stats()
+    ids = set(args.ids)
+
+    def doomed(sheep: Optional[Sheep]) -> bool:
+        if sheep is None:
+            return False
+        if args.loop:
+            return int(sheep.first) in ids or int(sheep.last) in ids
+        return sheep.number in ids
+
+    def parse_file(filename: str) -> Optional[Sheep]:
+        return Sheep.parse(os.path.splitext(filename)[0])
+
+    try:
+        remote = [name for name, _ in list_remote() if doomed(parse_file(name))]
+    except subprocess.CalledProcessError as error:
+        stats.fail(f"rsync listing failed: {error.stderr.strip() or error}")
+        return stats.finish("delete")
+    local = [
+        name for name in sorted(os.listdir(args.directory))
+        if not name.startswith(".") and doomed(parse_file(name))
+    ]
+    dreams = [s for s in read_sheep(get_playlist(args.playlist), Stats()) if doomed(s)]
+
+    names = sorted(
+        {parse_file(f).name for f in remote + local} | {s.name for s in dreams},
+        key=lambda name: Sheep.parse(name).number,
+    )
+    found = {Sheep.parse(name).number for name in names}
+    if not args.loop:
+        for number in sorted(ids - found):
+            stats.fail(f"sheep {number} not found remotely, locally, or on the playlist")
+    if not names:
+        say("nothing to delete")
+        return stats.finish("delete")
+
+    remote_names = {parse_file(f).name for f in remote}
+    local_names = {parse_file(f).name for f in local}
+    dream_names = {s.name for s in dreams}
+    say(f"{len(names)} sheep to delete:")
+    for name in names:
+        where = [
+            label for label, present in (
+                ("remote", remote_names), ("backend", dream_names), ("local", local_names),
+            ) if name in present
+        ]
+        say(f"  {name}  ({', '.join(where)})")
+
+    if args.dry_run:
+        stats.bump("would_remove_sheepserver", len(found))
+        stats.bump("would_delete_remote", len(remote))
+        stats.bump("would_delete_dream", len(dreams))
+        stats.bump("would_delete_local", len(local))
+        return stats.finish("delete")
+    if not args.yes and not confirm(f"delete these {len(names)} sheep everywhere? [y/N] "):
+        say("aborted")
+        return 1
+
+    remove_from_sheepserver(stats, sorted(found))
+
+    if remote:
+        host, folder = REMOTE.split(":", 1)
+        paths = [shlex.quote(folder + name) for name in remote]
+        try:
+            subprocess.run(["ssh", host, "rm", "-f", "--", *paths], check=True)
+            stats.bump("deleted_remote", len(remote))
+        except subprocess.CalledProcessError as error:
+            stats.fail(f"FAILED deleting remote files: {error}")
+
+    for sheep in dreams:
+        try:
+            api().delete_dream(sheep.dream["uuid"])
+            stats.bump("deleted_dream")
+            detail(f"  deleted dream {sheep} ({sheep.dream['uuid']})")
+        except Exception as error:
+            stats.fail(f"FAILED deleting dream {sheep}: {error}")
+
+    for name in local:
+        try:
+            os.remove(os.path.join(args.directory, name))
+            stats.bump("deleted_local")
+        except OSError as error:
+            stats.fail(f"FAILED deleting {name}: {error}")
+    return stats.finish("delete")
+
+
+def remove_from_sheepserver(stats: Stats, numbers: Sequence[int]) -> None:
+    """Log in and click "remove" on each sheep's dead.cgi page."""
+    user, _, password = SHEEPSERVER_LOGIN.partition(":")
+    session = requests.Session()
+    try:
+        session.post(
+            f"{CGI_URL}/login.cgi",
+            data={"name": user, "password": password},
+            allow_redirects=False, timeout=30,
+        )
+    except requests.RequestException as error:
+        stats.fail(f"sheepserver login failed: {error}")
+        return
+    if "loggedinas" not in session.cookies:
+        stats.fail("sheepserver login refused: check SHEEPSERVER_LOGIN")
+        return
+
+    for number in numbers:
+        page = f"{CGI_URL}/dead.cgi?id={number}"
+        try:
+            response = session.get(
+                f"{CGI_URL}/dead.cgi", params={"id": number, "action": "remove"},
+                allow_redirects=False, timeout=30,
+            )
+        except requests.RequestException as error:
+            stats.fail(f"FAILED removing {page}: {error}")
+            continue
+        location = response.headers.get("Location", "")
+        # A successful remove redirects to status.cgi; a sheep that isn't
+        # dead yet redirects to node.cgi and the action is ignored.
+        if response.is_redirect and "status.cgi" in location:
+            stats.bump("removed_sheepserver")
+            detail(f"  removed {page}")
+        elif "does not exist" in response.text:
+            stats.bump("not_on_sheepserver")
+            detail(f"  not on sheepserver: {number}")
+        elif "node.cgi" in location:
+            stats.fail(f"sheep {number} is not dead on the sheepserver, nothing removed: {page}")
+        else:
+            stats.fail(f"FAILED removing {page}: HTTP {response.status_code}")
+
+
+def confirm(prompt: str) -> bool:
+    try:
+        return input(prompt).strip().lower() in ("y", "yes")
+    except EOFError:
+        return False
+
+
+# ---------------------------------------------------------------------------
 # Commands
 
 def need(value: Optional[str], what: str) -> str:
@@ -790,6 +950,22 @@ def cmd_report(args: argparse.Namespace) -> int:
     need(args.playlist, "playlist: pass --playlist or set PLAYLIST_UUID")
     need(PLAYLIST_UUID, "main playlist for singularities: set PLAYLIST_UUID")
     return report(args)
+
+
+def cmd_delete(args: argparse.Namespace) -> int:
+    need(args.playlist, "playlist: pass --playlist or set PLAYLIST_UUID")
+    need(SHEEPSERVER_LOGIN, "sheepserver login: set SHEEPSERVER_LOGIN=user:password (see .env)")
+    return delete(args)
+
+
+def sheep_id(value: str) -> int:
+    """A sheep number, or a full GEN=ID=P1=P2 name (with or without .avi)."""
+    sheep = Sheep.parse(os.path.splitext(os.path.basename(value))[0])
+    if sheep:
+        return sheep.number
+    if value.isdigit():
+        return int(value)
+    raise argparse.ArgumentTypeError("expected a sheep number or a GEN=ID=P1=P2 name")
 
 
 def positive_int(value: str) -> int:
@@ -891,6 +1067,22 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         "--weight", action="store_true", help="select edges by weight instead of balance",
     )
     report_parser.set_defaults(func=cmd_report)
+
+    delete_parser = commands.add_parser(
+        "delete", parents=[common, writes],
+        help="remove sheep from the sheepserver, backend, and local mirror",
+    )
+    delete_parser.add_argument(
+        "ids", nargs="+", type=sheep_id, metavar="SHEEP",
+        help="sheep number or GEN=ID=P1=P2 name",
+    )
+    delete_parser.add_argument(
+        "--loop", action="store_true",
+        help="treat each SHEEP as a loop and delete every sheep that starts or ends on it",
+    )
+    delete_parser.add_argument("--directory", "-d", default="sheep", help="local directory (default sheep)")
+    delete_parser.add_argument("--yes", "-y", action="store_true", help="don't ask for confirmation")
+    delete_parser.set_defaults(func=cmd_delete)
 
     return parser.parse_args(argv)
 

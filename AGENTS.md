@@ -13,7 +13,7 @@ Python utility for managing playlists of AI-generated Electric Sheep content. Sy
 ## Project Structure
 
 ```
-engine.py              # Playlist management: sync, keyframe, wanderlust, singularities, report
+engine.py              # Playlist management: sync, keyframe, wanderlust, singularities, report, delete
 repair_keyframes.py    # One-off repair of keyframes garbled by add_keyframes.py
 keyframe_dash.py       # Keyframe dashboard
 thumbs.py              # Thumbnail generation
@@ -37,6 +37,7 @@ python engine.py keyframe --dry-run                   # Link genealogy keyframes
 python engine.py wanderlust                           # Mirror playlist minus loops
 python engine.py singularities                        # Mirror sheep touching singularities
 python engine.py report --edges 5                     # Keyframe graph balance report
+python engine.py delete --loop 43952 --dry-run        # Delete a loop and its transitions everywhere
 python thumbs.py                                      # Generate thumbnails
 ```
 
@@ -44,7 +45,8 @@ python thumbs.py                                      # Generate thumbnails
 
 - Uses edream_sdk for backend API interactions
 - Environment variables: BACKEND_URL, API_KEY, PLAYLIST_UUID, FLOCK_BEGIN_INDEX,
-  LOOPLESS_PLAYLIST_UUID, SINGULARITIES_PLAYLIST_UUID
+  LOOPLESS_PLAYLIST_UUID, SINGULARITIES_PLAYLIST_UUID,
+  SHEEPSERVER_LOGIN (sheepserver admin `user:password`, used by `delete`)
 - Sheep names are GEN=ID=P1=P2; `Sheep.parse` in engine.py is the one parser
 - `sync` phases: download, upload, wait for ingest, keyframe, then optional
   wanderlust/singularities; each phase prints a one-line summary and any
