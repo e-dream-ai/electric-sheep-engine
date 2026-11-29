@@ -53,12 +53,11 @@ from typing import (
 
 import requests
 from dotenv import load_dotenv
-from edream_sdk.client import create_edream_client
-from edream_sdk.client.edream_client import EDreamClient
-from edream_sdk.client.playlist_client import MAX_PLAYLIST_ITEMS_PER_BATCH
-from edream_sdk.types.dream_types import Dream, UpdateDreamRequest
-from edream_sdk.types.keyframe_types import Keyframe
-from edream_sdk.types.playlist_types import Playlist, PlaylistItemType
+from infinidream.client import InfinidreamClient, create_client
+from infinidream.client.playlist_client import MAX_PLAYLIST_ITEMS_PER_BATCH
+from infinidream.types.dream_types import Dream, UpdateDreamRequest
+from infinidream.types.keyframe_types import Keyframe
+from infinidream.types.playlist_types import Playlist, PlaylistItemType
 from requests.exceptions import ConnectionError, HTTPError, Timeout
 
 load_dotenv()
@@ -133,16 +132,16 @@ class Stats:
 # Backend access
 
 class _ThreadClient(threading.local):
-    client: Optional[EDreamClient] = None
+    client: Optional[InfinidreamClient] = None
 
 
 _thread_client = _ThreadClient()
 
 
-def api() -> EDreamClient:
+def api() -> InfinidreamClient:
     """This thread's backend client; worker threads each get their own."""
     if _thread_client.client is None:
-        _thread_client.client = create_edream_client(
+        _thread_client.client = create_client(
             backend_url=BACKEND_URL, api_key=API_KEY
         )
     return _thread_client.client

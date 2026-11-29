@@ -1,7 +1,7 @@
 import sys
 import os
 from dotenv import load_dotenv
-from edream_sdk.client import create_edream_client
+from infinidream.client import create_client
 import argparse
 import requests
 
@@ -17,7 +17,7 @@ args = vars(parser.parse_args())
 PLAYLIST_UUID = args['playlist_uuid']
 RANKED = args['ranked']
 
-edream_client = create_edream_client(backend_url=BACKEND_URL, api_key=API_KEY)
+client = create_client(backend_url=BACKEND_URL, api_key=API_KEY)
 
 os.makedirs("thumbnails", exist_ok=True)
 
@@ -49,7 +49,7 @@ def download_thumbnails_from_playlist(playlist):
 
 if RANKED:
     print("Fetching ranked playlists...")
-    ranked_feed = edream_client.feed.get_ranked_feed(take=40, skip=0)
+    ranked_feed = client.feed.get_ranked_feed(take=40, skip=0)
     for i, feed_item in enumerate(ranked_feed['feed']):
         playlist = feed_item.get('playlistItem')
         if playlist:
@@ -57,5 +57,5 @@ if RANKED:
             print(f"Processing playlist {uuid}")
             download_thumbnail(i, playlist)
 else:
-    playlist = edream_client.get_playlist(PLAYLIST_UUID)
+    playlist = client.get_playlist(PLAYLIST_UUID)
     download_thumbnails_from_playlist(playlist) 
