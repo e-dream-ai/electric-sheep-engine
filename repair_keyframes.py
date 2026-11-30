@@ -9,11 +9,11 @@ by any dream in the three playlists.
 """
 import os, sys, time
 from dotenv import load_dotenv
-from edream_sdk.client import create_edream_client
-from edream_sdk.types.dream_types import UpdateDreamRequest
+from infinidream.client import create_client
+from infinidream.types.dream_types import UpdateDreamRequest
 
 load_dotenv("/Users/spot/e-dream-ai/electric-sheep-engine/.env")
-client = create_edream_client(backend_url=os.getenv("BACKEND_URL"), api_key=os.getenv("API_KEY"))
+client = create_client(backend_url=os.getenv("BACKEND_URL"), api_key=os.getenv("API_KEY"))
 
 MEDITATIONS = "142f0b08-0288-45fe-a812-8a55b16f3f22"
 WANDERLUST = "13489b20-cc0b-4923-8ea8-3f64015fe389"

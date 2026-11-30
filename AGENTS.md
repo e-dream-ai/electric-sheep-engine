@@ -7,7 +7,7 @@ Python utility for managing playlists of AI-generated Electric Sheep content. Sy
 ## Stack
 
 - **Language:** Python 3
-- **Dependencies:** python-dotenv, edream_sdk
+- **Dependencies:** python-dotenv, infinidream (python-api)
 - **Tools:** rsync, FFmpeg (for keyframes/thumbnails)
 
 ## Project Structure
@@ -23,7 +23,8 @@ copy_mp4_by_*.py       # Content utilities
 extract_uuid_pairs.py  # UUID extraction
 ```
 
-edream_sdk is a pip dependency (python-api `main`), not vendored. Don't commit
+The infinidream package (python-api, formerly `edream_sdk`) is a pip dependency
+from python-api `main`, not vendored. Don't commit
 a checkout of it: `src/` is gitignored because `pip install -e git+...` clones
 there, and that clone has been committed by accident four times.
 
@@ -43,7 +44,7 @@ python thumbs.py                                      # Generate thumbnails
 
 ## Key Patterns
 
-- Uses edream_sdk for backend API interactions
+- Uses the infinidream package for backend API interactions
 - Environment variables: BACKEND_URL, API_KEY, PLAYLIST_UUID, FLOCK_BEGIN_INDEX,
   LOOPLESS_PLAYLIST_UUID, SINGULARITIES_PLAYLIST_UUID,
   SHEEPSERVER_LOGIN (sheepserver admin `user:password`, used by `delete`)
